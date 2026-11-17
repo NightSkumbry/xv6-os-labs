@@ -9,6 +9,10 @@
 
 static int loadseg(pde_t *, uint64, struct inode *, uint, uint);
 
+#define BUF_SIZE 256
+#define MAXDEPTH 5
+#define is_blank(c) (c == ' ' || c == '\t' || c == '\r')
+
 // map ELF permissions to PTE permission bits.
 int
 flags2perm(int flags)
@@ -36,18 +40,93 @@ kexec(char *path, char **argv)
   pagetable_t pagetable = 0, oldpagetable;
   struct proc *p = myproc();
 
-  begin_op();
+  int m;
+  char sbuf[MAXDEPTH][BUF_SIZE];
+  char *argv_buf[2][MAXARG];
 
-  // Open the executable file.
-  if ((ip = namei(path)) == 0) {
-    end_op();
-    return -1;
+
+  for (ushort depth = 0; depth < MAXDEPTH; depth++) {
+
+    begin_op();
+
+    // Open the executable file.
+    if ((ip = namei(path)) == 0) {
+      end_op();
+      return -1;
+    }
+    ilock(ip);
+
+    char *buf = sbuf[depth];
+    ushort path_begin, opt_begin, path_end;
+
+    // Check for #! at the begining
+    if ((m = readi(ip, 0, (uint64)buf, 0, BUF_SIZE - 1)) < 3)
+      goto bad;
+
+    if (buf[0] == '#' && buf[1] == '!') {
+      i = 2;
+      buf[m] = '\n';
+      char **new_argv = argv_buf[depth % 2];
+      int k = 0;
+
+      // skip spaces
+      while (i < m && is_blank(buf[i]))
+        i++;
+
+      path_begin = i;
+
+      while (buf[i] != '\n' && !is_blank(buf[i]))
+        i++;
+
+      path_end = i;
+      if (path_begin == path_end)
+        goto bad;
+
+      new_argv[k++] = &buf[path_begin];
+
+      while (i < m && is_blank(buf[i])) {
+        i++;
+      }
+
+      if (buf[i] != '\n') {
+        opt_begin = i;
+
+        while (buf[i] != '\n' && !is_blank(buf[i]))
+          i++;
+
+        buf[i] = '\0';
+
+        new_argv[k++] = &buf[opt_begin];
+      }
+
+      new_argv[k++] = path;
+      for (int j = 1; argv[j] != 0; j++) {
+        if (k >= MAXARG - 1)
+          goto bad;
+        new_argv[k++] = argv[j];
+      }
+      new_argv[k] = 0;
+
+      buf[path_end] = '\0';
+      path = &buf[path_begin];
+      argv = new_argv;
+
+      iunlockput(ip);
+      end_op();
+      ip = 0;
+
+      if (depth == MAXDEPTH - 1)
+        goto bad;
+
+      continue;
+    }
+
+    break;
   }
-  ilock(ip);
 
   // Read the ELF header.
   if (readi(ip, 0, (uint64)&elf, 0, sizeof(elf)) != sizeof(elf))
-    goto bad;
+    goto bad; // if it is less than elf header. So need to check it before.
 
   // Is this really an ELF file?
   if (elf.magic != ELF_MAGIC)
