@@ -41,9 +41,11 @@ kexec(char *path, char **argv)
   struct proc *p = myproc();
 
   int m;
-  char sbuf[MAXDEPTH][BUF_SIZE];
   char *argv_buf[2][MAXARG];
 
+  char *sbuf_page = kalloc();
+  if (sbuf_page == 0)
+    return -1;
 
   for (ushort depth = 0; depth < MAXDEPTH; depth++) {
 
@@ -52,11 +54,12 @@ kexec(char *path, char **argv)
     // Open the executable file.
     if ((ip = namei(path)) == 0) {
       end_op();
-      return -1;
+      goto bad;
     }
+
     ilock(ip);
 
-    char *buf = sbuf[depth];
+    char *buf = sbuf_page + depth * BUF_SIZE;
     ushort path_begin, opt_begin, path_end;
 
     // Check for #! at the begining
@@ -216,9 +219,12 @@ kexec(char *path, char **argv)
   p->trapframe->sp = sp;         // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
 
+  kfree(sbuf_page);
   return argc; // this ends up in a0, the first argument to main(argc, argv)
 
 bad:
+  if (sbuf_page)
+    kfree(sbuf_page);
   if (pagetable)
     proc_freepagetable(pagetable, sz);
   if (ip) {
