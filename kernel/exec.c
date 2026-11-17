@@ -10,8 +10,22 @@
 static int loadseg(pde_t *, uint64, struct inode *, uint, uint);
 
 #define BUF_SIZE 256
-#define MAXDEPTH 5
 #define is_blank(c) (c == ' ' || c == '\t' || c == '\r')
+
+int MAX_DEPTH = 5;
+
+uint64 shbng_set_max_depth(void)
+{
+  int new_depth;
+  argint(0, &new_depth);
+
+  if (new_depth < 1 || new_depth > 16) {
+    return -1;
+  }
+
+  MAX_DEPTH = new_depth;
+  return 0;
+}
 
 // map ELF permissions to PTE permission bits.
 int
@@ -47,7 +61,7 @@ kexec(char *path, char **argv)
   if (sbuf_page == 0)
     return -1;
 
-  for (ushort depth = 0; depth < MAXDEPTH; depth++) {
+  for (ushort depth = 0; depth < MAX_DEPTH; depth++) {
 
     begin_op();
 
@@ -118,7 +132,7 @@ kexec(char *path, char **argv)
       end_op();
       ip = 0;
 
-      if (depth == MAXDEPTH - 1)
+      if (depth == MAX_DEPTH - 1)
         goto bad;
 
       continue;
