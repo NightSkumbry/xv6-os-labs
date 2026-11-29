@@ -8,6 +8,9 @@
 #include "proc.h"
 #include "fs.h"
 
+#define ISLEAF(pte) (((pte) & (PTE_R | PTE_W | PTE_X)) != 0)
+
+
 /*
  * the kernel's page table.
  */
@@ -83,6 +86,30 @@ kvminithart()
   sfence_vma();
 }
 
+
+pte_t *
+walk_levels(pagetable_t pagetable, uint64 va, int alloc, int target_level)
+{
+  if (va >= MAXVA)
+    panic("walk");
+
+  for (int level = 2; level > target_level; level--) {
+    pte_t *pte = &pagetable[PX(level, va)];
+
+    if (*pte & PTE_V) {
+      if (ISLEAF(*pte))
+        return 0; // not a target level leaf pte
+      pagetable = (pagetable_t)PTE2PA(*pte);
+    } else {
+      if (!alloc || (pagetable = (pde_t *)kalloc()) == 0)
+        return 0;
+      memset(pagetable, 0, PGSIZE);
+      *pte = PA2PTE(pagetable) | PTE_V;
+    }
+  }
+  return &pagetable[PX(target_level, va)];
+}
+
 // Return the address of the PTE in page table pagetable
 // that corresponds to virtual address va.  If alloc!=0,
 // create any required page-table pages.
@@ -96,30 +123,16 @@ kvminithart()
 //   12..20 -- 9 bits of level-0 index.
 //    0..11 -- 12 bits of byte offset within the page.
 pte_t *
-walk(pagetable_t pagetable, uint64 va, int alloc)
+walk(pagetable_t pagetable, uint64 va, int alloc) //TODO: check all usages
 {
-  if (va >= MAXVA)
-    panic("walk");
-
-  for (int level = 2; level > 0; level--) {
-    pte_t *pte = &pagetable[PX(level, va)];
-    if (*pte & PTE_V) {
-      pagetable = (pagetable_t)PTE2PA(*pte);
-    } else {
-      if (!alloc || (pagetable = (pde_t *)kalloc()) == 0)
-        return 0;
-      memset(pagetable, 0, PGSIZE);
-      *pte = PA2PTE(pagetable) | PTE_V;
-    }
-  }
-  return &pagetable[PX(0, va)];
+  return walk_levels(pagetable, va, alloc, 0);
 }
 
 // Look up a virtual address, return the physical address,
 // or 0 if not mapped.
 // Can only be used to look up user pages.
 uint64
-walkaddr(pagetable_t pagetable, uint64 va)
+walkaddr(pagetable_t pagetable, uint64 va) //TODO: Figure out
 {
   pte_t *pte;
   uint64 pa;
@@ -174,6 +187,38 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
   return 0;
 }
 
+// Create PTE for virtual address va that refer to
+// physical address pa.
+// both va and pa MUST be superpage-aligned.
+// Returns 0 on success, -1 if walk() couldn't
+// allocate a needed page-table page.
+int
+mapsuperpage(pagetable_t pagetable, uint64 va, uint64 pa, int perm)
+{
+  pte_t *pte;
+
+  if ((va % SUPERPGSIZE) != 0)
+    panic("mapsuperpage: va not aligned");
+  if ((pa % SUPERPGSIZE) != 0)
+    panic("mapsuperpage: pa not alignet");
+
+  if ((pte = walk_levels(pagetable, va, 1, 1)) == 0)
+    return -1;
+  if (*pte & PTE_V) {
+    if (ISLEAF(*pte))
+      panic("mapsuperpage: remap");
+    pagetable_t l0 = (pagetable_t)PTE2PA(*pte);
+    for (int i = 0; i < 512; i++) {
+      if (l0[i] & PTE_V)
+        panic("mapsuperpage: remap");
+    }
+    kfree(l0); // this is an empty table page
+  }
+  *pte = PA2PTE(pa) | perm | PTE_V;
+
+  return 0;
+}
+
 // create an empty user page table.
 // returns 0 if out of memory.
 pagetable_t
@@ -190,8 +235,8 @@ uvmcreate()
 // Remove npages of mappings starting from va. va must be
 // page-aligned. It's OK if the mappings don't exist.
 // Optionally free the physical memory.
-void
-uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
+uint64
+uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free) //TODO: add checks scince it is now returning uint64
 {
   uint64 a;
   pte_t *pte;
@@ -200,7 +245,57 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     panic("uvmunmap: not aligned");
 
   for (a = va; a < va + npages * PGSIZE; a += PGSIZE) {
-    if ((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
+    if ((pte = walk_levels(pagetable, a, 0, 1)) != 0 && (*pte & PTE_V) && ISLEAF(*pte)) {
+      // if so, it is a superpage
+
+      if ((a % SUPERPGSIZE) == 0 && a + SUPERPGSIZE <= va + npages * PGSIZE) { // if full superpage unmap
+        if (do_free) {
+          uint64 pa = PTE2PA(*pte);
+          superfree((void *)pa);
+        }
+        *pte = 0;
+        a += SUPERPGSIZE - PGSIZE;
+        continue;
+      }
+      // if demotion
+      int j;
+      char *mem;
+
+      uint64 old_pa = PTE2PA(*pte);
+      int flags = PTE_FLAGS(*pte);
+      int keep = (a % SUPERPGSIZE) / PGSIZE;
+      pagetable_t new_table = (pagetable_t)kalloc();
+      if (new_table == 0)
+        return -1;
+      memset(new_table, 0, PGSIZE);
+
+      for (j = 0; j < keep; j++) {
+        mem = kalloc();
+        if (mem == 0)
+          goto bad_superpage;
+        memmove(mem, (char *)(old_pa + j * PGSIZE), PGSIZE);
+        new_table[j] = PA2PTE(mem) | flags;
+      }
+      *pte = PA2PTE(new_table) | PTE_V;
+
+      if (do_free)
+        superfree((void *)old_pa);
+
+      a = SUPERPGROUNDDOWN(a) + SUPERPGSIZE - PGSIZE;
+      continue;
+
+bad_superpage:
+      for (uint64 i = 0; i < 512; i++) {
+        if (new_table[i] & PTE_V)
+          kfree((void *)PTE2PA(new_table[i]));
+      }
+      kfree(new_table);
+      return -1;
+    }
+
+    if (pte == 0 || (*pte & PTE_V) == 0)
+      continue;
+    if ((pte = &((pagetable_t)PTE2PA(*pte))[PX(0, a)]) == 0) // leaf page table entry allocated?
       continue;
     if ((*pte & PTE_V) == 0) // has physical page been allocated?
       continue;
@@ -210,6 +305,8 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     }
     *pte = 0;
   }
+
+  return 0;
 }
 
 // Allocate PTEs and physical memory to grow a process from oldsz to
@@ -225,6 +322,17 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 
   oldsz = PGROUNDUP(oldsz);
   for (a = oldsz; a < newsz; a += PGSIZE) {
+    if (a % SUPERPGSIZE == 0 && a + SUPERPGSIZE <= newsz && (mem = superalloc()) != 0) {
+      memset(mem, 0, SUPERPGSIZE);
+      if (mapsuperpage(pagetable, a, (uint64)mem,  PTE_R | PTE_U | xperm) != 0) {
+        superfree(mem);
+        uvmdealloc(pagetable, a, oldsz);
+        return 0;
+      }
+      a += SUPERPGSIZE - PGSIZE;
+      continue;
+    }
+
     mem = kalloc();
     if (mem == 0) {
       uvmdealloc(pagetable, a, oldsz);
