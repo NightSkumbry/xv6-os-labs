@@ -132,9 +132,10 @@ runcmd(struct cmd *cmd)
 }
 
 int
-getcmd(char *buf, int nbuf)
+getcmd(char *buf, int nbuf, int interactive)
 {
-  write(2, "$ ", 2);
+  if (interactive)
+    write(2, "$ ", 2);
   memset(buf, 0, nbuf);
   gets(buf, nbuf);
   if (buf[0] == 0) // EOF
@@ -143,10 +144,11 @@ getcmd(char *buf, int nbuf)
 }
 
 int
-main(void)
+main(int argc, char *argv[])
 {
   static char buf[100];
   int fd;
+  int interactive = 1;
 
   // Ensure that three file descriptors are open.
   while ((fd = open("console", O_RDWR)) >= 0) {
@@ -156,12 +158,22 @@ main(void)
     }
   }
 
+  // If a script file is passed, redirect stdin (fd 0) to it.
+  if (argc > 1) {
+    close(0);
+    if (open(argv[1], O_RDONLY) < 0) {
+      fprintf(2, "sh: cannot open %s\n", argv[1]);
+      exit(1);
+    }
+    interactive = 0;
+  }
+
   // Read and run input commands.
-  while (getcmd(buf, sizeof(buf)) >= 0) {
+  while (getcmd(buf, sizeof(buf), interactive) >= 0) {
     char *cmd = buf;
     while (*cmd == ' ' || *cmd == '\t')
       cmd++;
-    if (*cmd == '\n') // is a blank command
+    if (*cmd == '\n' || *cmd == '#') // blank line or comment
       continue;
     if (cmd[0] == 'c' && cmd[1] == 'd' && cmd[2] == ' ') {
       // Chdir must be called by the parent, not the child.
