@@ -247,7 +247,9 @@ growproc(int n)
       return -1;
     }
   } else if (n < 0) {
-    sz = uvmdealloc(p->pagetable, sz, sz + n);
+    if ((sz = uvmdealloc(p->pagetable, sz, sz + n)) == (uint64)-1) {
+      return -1;
+    }
   }
   p->sz = sz;
   return 0;

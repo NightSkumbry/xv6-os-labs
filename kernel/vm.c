@@ -9,6 +9,7 @@
 #include "fs.h"
 
 #define ISLEAF(pte) (((pte) & (PTE_R | PTE_W | PTE_X)) != 0)
+#define PTE_CHILD(pte, level, va) (&((pagetable_t)PTE2PA(*(pte)))[PX((level), (va))])
 
 
 /*
@@ -148,7 +149,7 @@ walkaddr(pagetable_t pagetable, uint64 va)
       return 0;
     return PTE2PA(*pte) | (PGROUNDDOWN(va) & (SUPERPGSIZE - 1));
   }
-  pte = &((pagetable_t)PTE2PA(*pte))[PX(0, va)];
+  pte = PTE_CHILD(pte, 0, va);
 
   if (pte == 0)
     return 0;
@@ -246,8 +247,9 @@ uvmcreate()
 // Remove npages of mappings starting from va. va must be
 // page-aligned. It's OK if the mappings don't exist.
 // Optionally free the physical memory.
-uint64
-uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free) //TODO: add checks scince it is now returning uint64
+// returns -1 jnly if demotion is imposible otherwise 0
+int
+uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
   uint64 a;
   pte_t *pte;
@@ -306,7 +308,7 @@ bad_superpage:
 
     if (pte == 0 || (*pte & PTE_V) == 0)
       continue;
-    if ((pte = &((pagetable_t)PTE2PA(*pte))[PX(0, a)]) == 0) // leaf page table entry allocated?
+    if ((pte = PTE_CHILD(pte, 0, a)) == 0) // leaf page table entry allocated?
       continue;
     if ((*pte & PTE_V) == 0) // has physical page been allocated?
       continue;
@@ -372,7 +374,8 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 
   if (PGROUNDUP(newsz) < PGROUNDUP(oldsz)) {
     int npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE;
-    uvmunmap(pagetable, PGROUNDUP(newsz), npages, 1);
+    if (uvmunmap(pagetable, PGROUNDUP(newsz), npages, 1) < 0)
+      return -1;
   }
 
   return newsz;
@@ -381,7 +384,7 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 // Recursively free page-table pages.
 // All leaf mappings must already have been removed.
 void
-freewalk(pagetable_t pagetable) //TODO check
+freewalk(pagetable_t pagetable)
 {
   // there are 2^9 = 512 PTEs in a page table.
   for (int i = 0; i < 512; i++) {
@@ -401,7 +404,7 @@ freewalk(pagetable_t pagetable) //TODO check
 // Free user memory pages,
 // then free page-table pages.
 void
-uvmfree(pagetable_t pagetable, uint64 sz) //TODO check
+uvmfree(pagetable_t pagetable, uint64 sz)
 {
   if (sz > 0)
     uvmunmap(pagetable, 0, PGROUNDUP(sz) / PGSIZE, 1);
@@ -415,7 +418,7 @@ uvmfree(pagetable_t pagetable, uint64 sz) //TODO check
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
 int
-uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) //TODO check
+uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   pte_t *pte;
   uint64 pa, i;
@@ -423,11 +426,33 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) //TODO check
   char *mem;
 
   for (i = 0; i < sz; i += PGSIZE) {
-    if ((pte = walk(old, i, 0)) == 0)
+    if ((pte = walk_levels(old, i, 0, 1)) == 0)
       continue; // page table entry hasn't been allocated
     if ((*pte & PTE_V) == 0)
       continue; // physical page hasn't been allocated
-    pa = PTE2PA(*pte);
+    if (i % SUPERPGSIZE == 0 && ISLEAF(*pte) && (mem = superalloc()) != 0) {
+      // so it is superpage and we can superalloc
+      pa = PTE2PA(*pte);
+      flags = PTE_FLAGS(*pte);
+      memmove(mem, (char *)pa, SUPERPGSIZE);
+      if (mapsuperpage(new, i, (uint64)mem, flags) != 0) {
+        superfree(mem);
+        goto err;
+      }
+
+      i += SUPERPGSIZE - PGSIZE;
+      continue;
+    }
+    if (ISLEAF(*pte)) {
+      // so it is superpage in origin but couldnt superalloc so falback needed
+      pa = PTE2PA(*pte) | (PGROUNDDOWN(i) & (SUPERPGSIZE - 1));
+    } else {
+      pte = PTE_CHILD(pte, 0, i);
+      if ((*pte & PTE_V) == 0)
+        continue;
+      pa = PTE2PA(*pte);
+    }
+
     flags = PTE_FLAGS(*pte);
     if ((mem = kalloc()) == 0)
       goto err;
@@ -447,7 +472,7 @@ err:
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
 void
-uvmclear(pagetable_t pagetable, uint64 va) //TODO check
+uvmclear(pagetable_t pagetable, uint64 va)
 {
   pte_t *pte;
 
@@ -482,7 +507,7 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
     if (pte == 0 || (*pte & PTE_V) == 0)
       return -1;
     if (!ISLEAF(*pte))
-      pte = &((pagetable_t)PTE2PA(*pte))[PX(0, va0)];
+      pte = PTE_CHILD(pte, 0, va0);
 
     // forbid copyout over read-only user text pages.
     if ((*pte & PTE_W) == 0)
@@ -580,7 +605,7 @@ copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva,
 // returns 0 if va is invalid or already mapped, or if
 // out of physical memory, and physical address if successful.
 uint64
-vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read) //TODO check
+vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 {
   uint64 mem;
 
@@ -602,14 +627,15 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read) //TODO check
 }
 
 int
-ismapped(pagetable_t pagetable, uint64 va) //TODO check
+ismapped(pagetable_t pagetable, uint64 va)
 {
-  pte_t *pte = walk(pagetable, va, 0);
-  if (pte == 0) {
-    return 0;
-  }
-  if (*pte & PTE_V) {
-    return 1;
+  pte_t *pte = walk_levels(pagetable, va, 0, 1);
+  if (pte != 0 && (*pte & PTE_V)) {
+    if (ISLEAF(*pte))
+      return 1;
+    pte = PTE_CHILD(pte, 0, va);
+    if (pte != 0 && (*pte & PTE_V))
+      return 1;
   }
   return 0;
 }
