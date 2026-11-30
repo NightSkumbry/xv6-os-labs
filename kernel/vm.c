@@ -132,7 +132,7 @@ walk(pagetable_t pagetable, uint64 va, int alloc) //TODO: check all usages
 // or 0 if not mapped.
 // Can only be used to look up user pages.
 uint64
-walkaddr(pagetable_t pagetable, uint64 va) //TODO: Figure out
+walkaddr(pagetable_t pagetable, uint64 va)
 {
   pte_t *pte;
   uint64 pa;
@@ -140,12 +140,23 @@ walkaddr(pagetable_t pagetable, uint64 va) //TODO: Figure out
   if (va >= MAXVA)
     return 0;
 
-  pte = walk(pagetable, va, 0);
+  pte = walk_levels(pagetable, va, 0, 1);
+  if (pte == 0 || (*pte & PTE_V) == 0)
+    return 0;
+  if (ISLEAF(*pte)) {
+    if ((*pte & PTE_U) == 0)
+      return 0;
+    return PTE2PA(*pte) | (PGROUNDDOWN(va) & (SUPERPGSIZE - 1));
+  }
+  pte = &((pagetable_t)PTE2PA(*pte))[PX(0, va)];
+
   if (pte == 0)
     return 0;
   if ((*pte & PTE_V) == 0)
     return 0;
   if ((*pte & PTE_U) == 0)
+    return 0;
+  if (!ISLEAF(*pte))
     return 0;
   pa = PTE2PA(*pte);
   return pa;
@@ -370,7 +381,7 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 // Recursively free page-table pages.
 // All leaf mappings must already have been removed.
 void
-freewalk(pagetable_t pagetable)
+freewalk(pagetable_t pagetable) //TODO check
 {
   // there are 2^9 = 512 PTEs in a page table.
   for (int i = 0; i < 512; i++) {
@@ -390,7 +401,7 @@ freewalk(pagetable_t pagetable)
 // Free user memory pages,
 // then free page-table pages.
 void
-uvmfree(pagetable_t pagetable, uint64 sz)
+uvmfree(pagetable_t pagetable, uint64 sz) //TODO check
 {
   if (sz > 0)
     uvmunmap(pagetable, 0, PGROUNDUP(sz) / PGSIZE, 1);
@@ -404,7 +415,7 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
 int
-uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
+uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) //TODO check
 {
   pte_t *pte;
   uint64 pa, i;
@@ -436,7 +447,7 @@ err:
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
 void
-uvmclear(pagetable_t pagetable, uint64 va)
+uvmclear(pagetable_t pagetable, uint64 va) //TODO check
 {
   pte_t *pte;
 
@@ -467,7 +478,12 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
       }
     }
 
-    pte = walk(pagetable, va0, 0);
+    pte = walk_levels(pagetable, va0, 0, 1);
+    if (pte == 0 || (*pte & PTE_V) == 0)
+      return -1;
+    if (!ISLEAF(*pte))
+      pte = &((pagetable_t)PTE2PA(*pte))[PX(0, va0)];
+
     // forbid copyout over read-only user text pages.
     if ((*pte & PTE_W) == 0)
       return -1;
@@ -564,7 +580,7 @@ copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva,
 // returns 0 if va is invalid or already mapped, or if
 // out of physical memory, and physical address if successful.
 uint64
-vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
+vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read) //TODO check
 {
   uint64 mem;
 
@@ -586,7 +602,7 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 }
 
 int
-ismapped(pagetable_t pagetable, uint64 va)
+ismapped(pagetable_t pagetable, uint64 va) //TODO check
 {
   pte_t *pte = walk(pagetable, va, 0);
   if (pte == 0) {
