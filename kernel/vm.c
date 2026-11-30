@@ -639,3 +639,23 @@ ismapped(pagetable_t pagetable, uint64 va)
   }
   return 0;
 }
+
+
+// syscall sys_pgpte
+
+uint64
+sys_pgpte(void) {
+  uint64 va;
+  int level;
+
+  argaddr(0, &va);
+  argint(1, &level);
+
+  if (va >= MAXVA || level < 0 || level > 2)
+    return 0;
+
+  pte_t *pte = walk_levels(myproc()->pagetable, va, 0, level);
+  if (pte == 0)
+    return 0;
+  return *pte;
+}
