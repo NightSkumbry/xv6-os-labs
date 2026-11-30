@@ -1,0 +1,10 @@
+#!/sh
+# Combined test suite runner using shebang (#!) in xv6
+
+echo === 1. Running shebangtest ===
+shebangtest
+
+echo === 2. Running hugepagetest ===
+hugepagetest
+
+echo === Test suite finished ===

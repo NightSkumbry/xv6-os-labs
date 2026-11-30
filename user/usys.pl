@@ -43,4 +43,5 @@ entry("sbrk");
 entry("pause");
 entry("uptime");
 entry("sync");
-entry("set_shebang_depth")
+entry("set_shebang_depth");
+entry("pgpte");

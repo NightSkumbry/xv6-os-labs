@@ -169,9 +169,10 @@ UPROGS=\
 	$U/_lazytests\
 	$U/_shebangtest\
 	$U/_shebangdepth\
+	$U/_hugepagetest\
 
-fs.img: mkfs/mkfs README $(UPROGS)
-	mkfs/mkfs fs.img README $(UPROGS)
+fs.img: mkfs/mkfs README runtests $(UPROGS)
+	mkfs/mkfs fs.img README runtests $(UPROGS)
 
 -include kernel/*.d user/*.d
 

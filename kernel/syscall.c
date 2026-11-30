@@ -104,6 +104,7 @@ extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
 extern uint64 sys_sync(void);
 extern uint64 shbng_set_max_depth(void);
+extern uint64 sys_pgpte(void); // return 0 if no pte on that va and level.
 
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
@@ -132,6 +133,7 @@ static uint64 (*syscalls[])(void) = {
   [SYS_close]   = sys_close,
   [SYS_sync]    = sys_sync,
   [SYS_set_shebang_depth] = shbng_set_max_depth,
+  [SYS_pgpte] = sys_pgpte,
   // clang-format on
 };
 
