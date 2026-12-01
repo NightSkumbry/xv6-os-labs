@@ -265,3 +265,14 @@ swap_in(pagetable_t pagetable, uint64 va, pte_t *pte) {
 
   return 0;
 }
+
+uint64
+free_swap_pages(void)
+{
+  uint64 n;
+
+  acquire(&slotmap.lock);
+  n = slotmap.free_count;
+  release(&slotmap.lock);
+  return n;
+}
