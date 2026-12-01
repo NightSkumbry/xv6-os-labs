@@ -17,6 +17,9 @@ compile_commands.events.json
 .cache
 .clangd
 
+# ASM
+.asm-lsp.toml
+
 # Local dev / docs
 .devcontainer/
 LocalFiles/
