@@ -176,3 +176,69 @@ swap_unpin(uint64 pa)
   wakeup(&coremap.pages[pai]);
   release(&coremap.lock);
 }
+
+void *
+swap_out(void)
+{
+  int pass, step;
+  uint idx = 0;
+  struct phys_page_info *page = 0;
+  pte_t *pte = 0;
+  int slot;
+  uint64 pa, flags;
+
+  acquire(&coremap.lock);
+
+  // 3-pass Clock:
+  // pass 0: non-executable pages with PTE_A == 0 (clear PTE_A on hot data)
+  // pass 1: any swappable page with PTE_A == 0 (clear stale PTE_A on PTE_X too)
+  // pass 2: fallback, first available swappable page
+  for (pass = 0; pass < 3; pass++) {
+    for (step = 0; step < PHYSPAGES; step++) {
+      idx = (coremap.clock_hand + step) % PHYSPAGES;
+      page = &coremap.pages[idx];
+      if (!(page->va & SWAPPABLE) || (page->va & PINNED))
+        continue;
+
+      pte = walk(page->pagetable, PGROUNDDOWN(page->va), 0);
+      if (!pte || !(*pte & PTE_V) || (*pte & PTE_SUPER))
+        continue;
+      if (pass == 0 && (*pte & PTE_X))
+        continue;
+      if (pass < 2 && (*pte & PTE_A)) {
+        *pte &= ~PTE_A;
+        sfence_vma();
+        continue;
+      }
+
+      goto found;
+    }
+  }
+
+  release(&coremap.lock);
+  return 0;
+
+found:
+  if ((slot = slot_alloc()) < 0) {
+    release(&coremap.lock);
+    return 0;
+  }
+
+  coremap.clock_hand = (idx + 1) % PHYSPAGES;
+  page->va |= PINNED;
+  pa = PTE2PA(*pte);
+  flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U);
+  *pte = ((uint64)slot << 10) | flags | PTE_SWAP;
+  sfence_vma();
+  release(&coremap.lock);
+
+  virtio_disk_rw_page(pa, slot, 1);
+
+  acquire(&coremap.lock);
+  page->va = 0;
+  page->pagetable = 0;
+  wakeup(page);
+  release(&coremap.lock);
+
+  return (void *)pa;
+}
