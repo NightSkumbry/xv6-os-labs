@@ -9,9 +9,6 @@
 #include "riscv.h"
 #include "defs.h"
 
-#define PGSTOP (PHYSTOP - SUPERPGSIZE * SUPERPAGESAMOUNT)
-
-
 void freerange(void *pa_start, void *pa_end);
 void freesuperrange(void *pa_start, void *pa_end);
 

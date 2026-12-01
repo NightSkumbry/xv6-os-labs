@@ -47,6 +47,7 @@
 #define KERNBASE 0x80000000L
 #define PHYSTOP  (KERNBASE + 128 * 1024 * 1024)
 #define SUPERPAGESAMOUNT 8
+#define PGSTOP   (PHYSTOP - SUPERPGSIZE * SUPERPAGESAMOUNT)
 
 // map the trampoline page to the highest address,
 // in both user and kernel space.
