@@ -63,6 +63,7 @@ void            kfree(void *);
 void            kinit(void);
 void*           superalloc(void);
 void            superfree(void *);
+uint64          free_ram_pages(void);
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -185,6 +186,15 @@ void            virtio_disk_init(int);
 void            virtio_disk_rw(struct buf *, int);
 void            virtio_disk_rw_page(uint64, uint, int);
 void            virtio_disk_intr(int);
+
+// swap.c
+void            swapinit(void);
+void            swap_register(uint64, pagetable_t, uint64, int);
+void            swap_unregister(uint64);
+void            swap_pin(uint64);
+void            swap_unpin(uint64);
+void*           swap_out(void);
+int             swap_in(pagetable_t, uint64, pte_t *);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
