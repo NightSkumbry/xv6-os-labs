@@ -242,3 +242,26 @@ found:
 
   return (void *)pa;
 }
+
+int
+swap_in(pagetable_t pagetable, uint64 va, pte_t *pte) {
+  if (pte == 0 || (*pte & PTE_V) || !(*pte & PTE_SWAP)) {
+    return -1;
+  }
+  va = PGROUNDDOWN(va);
+  uint64 slot = *pte >> 10;
+  uint64 flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U);
+  char *mem;
+  if ((mem = kalloc()) == 0)
+    return -1;
+
+  virtio_disk_rw_page((uint64)mem, slot, 0);
+
+  if (flags & PTE_X)
+    icache_fence();
+  *pte = PA2PTE(mem) | flags | PTE_V | PTE_A; sfence_vma();
+  slot_free(slot);
+  swap_register((uint64)mem, pagetable, va, 1);
+
+  return 0;
+}
