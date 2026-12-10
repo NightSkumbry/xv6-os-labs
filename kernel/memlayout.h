@@ -22,8 +22,12 @@
 #define UART0_IRQ 10
 
 // virtio mmio interface
-#define VIRTIO0     0x10001000
+#define VIRTIO0     0x10001000L
 #define VIRTIO0_IRQ 1
+
+// virtio mmio interface for swap
+#define VIRTIO1     0x10002000L
+#define VIRTIO1_IRQ 2
 
 // core-local interrupt controller (CLINT)
 #define CLINT_BASE  0x02000000L
@@ -43,6 +47,7 @@
 #define KERNBASE 0x80000000L
 #define PHYSTOP  (KERNBASE + 128 * 1024 * 1024)
 #define SUPERPAGESAMOUNT 8
+#define PGSTOP   (PHYSTOP - SUPERPGSIZE * SUPERPAGESAMOUNT)
 
 // map the trampoline page to the highest address,
 // in both user and kernel space.

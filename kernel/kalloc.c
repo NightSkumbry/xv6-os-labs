@@ -9,9 +9,6 @@
 #include "riscv.h"
 #include "defs.h"
 
-#define PGSTOP (PHYSTOP - SUPERPGSIZE * SUPERPAGESAMOUNT)
-
-
 void freerange(void *pa_start, void *pa_end);
 void freesuperrange(void *pa_start, void *pa_end);
 
@@ -27,12 +24,14 @@ struct {
   struct spinlock lock;
   struct run *freelist;
   struct run *superfreelist;
+  uint64 free_ram_pages;
 } kmem;
 
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+  kmem.free_ram_pages = 0;
   freerange(end, (void *)PGSTOP);
   freesuperrange((void *)PGSTOP, (void *)PHYSTOP);
 }
@@ -75,6 +74,7 @@ kfree(void *pa)
   acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
+  kmem.free_ram_pages++;
   release(&kmem.lock);
 }
 
@@ -111,9 +111,14 @@ kalloc(void)
 
   acquire(&kmem.lock);
   r = kmem.freelist;
-  if (r)
+  if (r) {
     kmem.freelist = r->next;
+    kmem.free_ram_pages--;
+  }
   release(&kmem.lock);
+
+  if (r == 0)
+    r = (struct run *)swap_out();
 
   if (r)
     memset((char *)r, 5, PGSIZE); // fill with junk
@@ -137,4 +142,15 @@ superalloc(void)
   if (r)
     memset((char *)r, 5, SUPERPGSIZE); // fill with junk
   return (void *)r;
+}
+
+uint64
+free_ram_pages(void)
+{
+  uint64 n;
+
+  acquire(&kmem.lock);
+  n = kmem.free_ram_pages;
+  release(&kmem.lock);
+  return n;
 }

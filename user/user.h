@@ -27,6 +27,8 @@ int uptime(void);
 int sync(void);
 int set_shebang_depth(int new_depth);
 uint64 pgpte(void *va, int level); // return 0 if no pte on that va and level.
+int swap_balloon(int keep_ram_pages, int reserve_swap_slots);
+uint64 swap_stats(int what);
 
 // ulib.c
 int stat(const char *, struct stat *);

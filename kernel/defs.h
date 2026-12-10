@@ -63,6 +63,7 @@ void            kfree(void *);
 void            kinit(void);
 void*           superalloc(void);
 void            superfree(void *);
+uint64          free_ram_pages(void);
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -164,15 +165,14 @@ uint64          uvmalloc(pagetable_t, uint64, uint64, int);
 uint64          uvmdealloc(pagetable_t, uint64, uint64);
 int             uvmcopy(pagetable_t, pagetable_t, uint64);
 void            uvmfree(pagetable_t, uint64);
-int            uvmunmap(pagetable_t, uint64, uint64, int);
+int             uvmunmap(pagetable_t, uint64, uint64, int);
 void            uvmclear(pagetable_t, uint64);
 pte_t *         walk(pagetable_t, uint64, int);
-uint64          walkaddr(pagetable_t, uint64);
+uint64          walkaddr_pin(pagetable_t, uint64, int);
 int             copyout(pagetable_t, uint64, uint64, char *, uint64);
 int             copyin(pagetable_t, uint64, char *, uint64, uint64);
 int             copyinstr(pagetable_t, uint64, char *, uint64, uint64);
-int             ismapped(pagetable_t, uint64);
-uint64          vmfault(pagetable_t, uint64, uint64, int);
+uint64          vmfault(pagetable_t, uint64, uint64, int, int);
 
 // plic.c
 void            plicinit(void);
@@ -181,9 +181,22 @@ int             plic_claim(void);
 void            plic_complete(int);
 
 // virtio_disk.c
-void            virtio_disk_init(void);
+void            virtio_disk_init(int);
 void            virtio_disk_rw(struct buf *, int);
-void            virtio_disk_intr(void);
+void            virtio_disk_rw_page(uint64, uint, int);
+void            virtio_disk_intr(int);
+
+// swap.c
+void            swapinit(void);
+int             slot_alloc(void);
+void            slot_free(int);
+void            swap_register_addr(uint64, pagetable_t, uint64, int);
+void            swap_unregister_addr(uint64);
+uint64          swap_pin_pte(pte_t *);
+void            swap_unpin_pa(uint64);
+void*           swap_out(void);
+uint64          swap_in(pagetable_t, uint64, pte_t *, int);
+uint64          free_swap_pages(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))

@@ -110,3 +110,70 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_swap_stats(void)
+{
+  int what;
+  argint(0, &what);
+
+  if (what == 0)
+    return free_ram_pages();
+  if (what == 1)
+    return free_swap_pages();
+  return (uint64)-1;
+}
+
+uint64
+sys_swap_balloon(void)
+{
+  int keep_ram_pages, reserve_swap_slots;
+  argint(0, &keep_ram_pages);
+  argint(1, &reserve_swap_slots);
+
+  if (keep_ram_pages < 0 || reserve_swap_slots < 0)
+    return -1;
+
+  struct proc *p = myproc();
+  uint64 oldsz = p->sz;
+  uint64 start_va = PGROUNDUP(oldsz);
+  uint64 va = start_va;
+
+  // Reserve swap slots first while RAM is still plentiful for page-table allocations.
+  for (int i = 0; i < reserve_swap_slots; i++) {
+    if (va + PGSIZE > TRAPFRAME)
+      goto bad;
+    pte_t *pte = walk(p->pagetable, va, 1);
+    if (pte == 0)
+      goto bad;
+    int slot = slot_alloc();
+    if (slot < 0)
+      goto bad;
+    *pte = ((uint64)slot << 10) | PTE_SWAP;
+    va += PGSIZE;
+    p->sz = va;
+  }
+
+  // Drain free 4KB RAM down to keep_ram_pages with unregistered ballast pages.
+  while (free_ram_pages() > (uint64)keep_ram_pages) {
+    if (va + PGSIZE > TRAPFRAME)
+      goto bad;
+    char *mem = kalloc();
+    if (mem == 0)
+      goto bad;
+    if (mappages(p->pagetable, va, PGSIZE, (uint64)mem, PTE_R | PTE_W | PTE_U) != 0) {
+      kfree(mem);
+      goto bad;
+    }
+    va += PGSIZE;
+    p->sz = va;
+  }
+
+  return 0;
+
+bad:
+  if (va > start_va)
+    uvmunmap(p->pagetable, start_va, (va - start_va) / PGSIZE, 1);
+  p->sz = oldsz;
+  return -1;
+}

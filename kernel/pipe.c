@@ -73,33 +73,71 @@ pipeclose(struct pipe *pi, int writable)
     release(&pi->lock);
 }
 
+// Wait under pi->lock until pipe has room for at least 1 byte,
+// or return -1 if the read end closed or pr was killed.
+static int
+pipe_wait_writable(struct pipe *pi, struct proc *pr)
+{
+  while (pi->nwrite == pi->nread + PIPESIZE) { //DOC: pipewrite-full
+    if (pi->readopen == 0 || killed(pr))
+      return -1;
+    wakeup(&pi->nread);
+    sleep_prepare(&pi->nwrite);
+    release(&pi->lock);
+    sleep();
+    acquire(&pi->lock);
+  }
+  if (pi->readopen == 0 || killed(pr))
+    return -1;
+  return 0;
+}
+
 int
 pipewrite(struct pipe *pi, uint64 addr, int n)
 {
   int i = 0;
   struct proc *pr = myproc();
+  char buf[64];
 
   acquire(&pi->lock);
   while (i < n) {
-    if (pi->readopen == 0 || killed(pr)) {
+    if (pipe_wait_writable(pi, pr) < 0) {
       release(&pi->lock);
       return -1;
     }
-    if (pi->nwrite == pi->nread + PIPESIZE) { //DOC: pipewrite-full
-      wakeup(&pi->nread);
-      sleep_prepare(&pi->nwrite);
-      release(&pi->lock);
-      sleep();
-      acquire(&pi->lock);
-    } else {
-      char ch;
-      if (copyin(pr->pagetable, pr->sz, &ch, addr + i, 1) == -1) {
-        if (i == 0)
-          i = -1;
-        break;
+
+    int space = (int)(pi->nread + PIPESIZE - pi->nwrite);
+    int chunk = n - i;
+    if (chunk > space)
+      chunk = space;
+    if (chunk > (int)sizeof(buf))
+      chunk = sizeof(buf);
+
+    // Copy user data without holding pi->lock so copyin may sleep on swap_in.
+    release(&pi->lock);
+    int copied = chunk;
+    if (copyin(pr->pagetable, pr->sz, buf, addr + i, chunk) == -1) {
+      copied = 0;
+      while (copied < chunk &&
+             copyin(pr->pagetable, pr->sz, &buf[copied], addr + i + copied, 1) == 0) {
+        copied++;
       }
-      pi->data[pi->nwrite++ % PIPESIZE] = ch;
+    }
+    acquire(&pi->lock);
+
+    for (int j = 0; j < copied; j++) {
+      if (pipe_wait_writable(pi, pr) < 0) {
+        release(&pi->lock);
+        return -1;
+      }
+      pi->data[pi->nwrite++ % PIPESIZE] = buf[j];
       i++;
+    }
+
+    if (copied < chunk) {
+      if (i == 0)
+        i = -1;
+      break;
     }
   }
   wakeup(&pi->nread);
@@ -111,9 +149,9 @@ pipewrite(struct pipe *pi, uint64 addr, int n)
 int
 piperead(struct pipe *pi, uint64 addr, int n)
 {
-  int i;
+  int i = 0;
   struct proc *pr = myproc();
-  char ch;
+  char buf[64];
 
   acquire(&pi->lock);
   while (pi->nread == pi->nwrite && pi->writeopen) { //DOC: pipe-empty
@@ -126,16 +164,35 @@ piperead(struct pipe *pi, uint64 addr, int n)
     sleep();
     acquire(&pi->lock);
   }
-  for (i = 0; i < n; i++) { //DOC: piperead-copy
-    if (pi->nread == pi->nwrite)
+  while (i < n) { //DOC: piperead-copy
+    int avail = (int)(pi->nwrite - pi->nread);
+    if (avail == 0)
       break;
-    ch = pi->data[pi->nread % PIPESIZE];
-    if (copyout(pr->pagetable, pr->sz, addr + i, &ch, 1) == -1) {
+    int chunk = n - i;
+    if (chunk > avail)
+      chunk = avail;
+    if (chunk > (int)sizeof(buf))
+      chunk = sizeof(buf);
+
+    for (int j = 0; j < chunk; j++)
+      buf[j] = pi->data[pi->nread++ % PIPESIZE];
+    release(&pi->lock);
+
+    int copied = chunk;
+    if (copyout(pr->pagetable, pr->sz, addr + i, buf, chunk) == -1) {
+      copied = 0;
+      while (copied < chunk &&
+             copyout(pr->pagetable, pr->sz, addr + i + copied, &buf[copied], 1) == 0) {
+        copied++;
+      }
+      i += copied;
       if (i == 0)
         i = -1;
+      acquire(&pi->lock);
       break;
     }
-    pi->nread++;
+    i += copied;
+    acquire(&pi->lock);
   }
   wakeup(&pi->nwrite); //DOC: piperead-wakeup
   release(&pi->lock);

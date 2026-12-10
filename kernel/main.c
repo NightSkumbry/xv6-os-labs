@@ -17,6 +17,7 @@ main()
     printk("xv6 kernel is booting\n");
     printk("\n");
     kinit();            // physical page allocator
+    swapinit();         // swap coremap and slot bitmap
     kvminit();          // create kernel page table
     kvminithart();      // turn on paging
     procinit();         // process table
@@ -27,7 +28,8 @@ main()
     binit();            // buffer cache
     iinit();            // inode table
     fileinit();         // file table
-    virtio_disk_init(); // emulated hard disk
+    virtio_disk_init(0); // emulated hard disk
+    virtio_disk_init(1); // emulated hard disk
     userinit();         // first user process
 
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);

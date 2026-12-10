@@ -7,6 +7,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "swap.h"
 
 /*
  * the kernel's page table.
@@ -31,6 +32,9 @@ kvmmake(void)
 
   // virtio mmio disk interface
   kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+
+  // virtio mmio swap disk interface
+  kvmmap(kpgtbl, VIRTIO1, VIRTIO1, PGSIZE, PTE_R | PTE_W);
 
   // PLIC
   kvmmap(kpgtbl, PLIC, PLIC, 0x4000000, PTE_R | PTE_W);
@@ -135,19 +139,32 @@ walk(pagetable_t pagetable, uint64 va, int alloc)
 // or 0 if not mapped.
 // Can only be used to look up user pages.
 uint64
-walkaddr(pagetable_t pagetable, uint64 va)
+walkaddr_pin(pagetable_t pagetable, uint64 va, int perm)
 {
   pte_t *pte;
+  uint64 pa;
+  int req = PTE_U | perm;
 
   if (va >= MAXVA)
     return 0;
 
-  pte = walk(pagetable, va, 0);
-  if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+  if ((pte = walk(pagetable, va, 0)) == 0)
     return 0;
+
+  pa = swap_pin_pte(pte);
+  if (pa == 0) {
+    if ((*pte & PTE_SWAP) == 0 || (*pte & req) != req)
+      return 0;
+    return swap_in(pagetable, PGROUNDDOWN(va), pte, 1);
+  }
+
+  if ((*pte & req) != req) {
+    swap_unpin_pa(pa);
+    return 0;
+  }
   if (*pte & PTE_SUPER)
-    return PTE2PA(*pte) | (PGROUNDDOWN(va) & (SUPERPGSIZE - 1));
-  return PTE2PA(*pte);
+    return pa | (PGROUNDDOWN(va) & (SUPERPGSIZE - 1));
+  return pa;
 }
 
 // Create PTEs for virtual addresses starting at va that refer to
@@ -208,7 +225,7 @@ mapsuperpage(pagetable_t pagetable, uint64 va, uint64 pa, int perm)
       panic("mapsuperpage: remap");
     pagetable_t l0 = (pagetable_t)PTE2PA(*pte);
     for (int i = 0; i < 512; i++) {
-      if (l0[i] & PTE_V)
+      if (l0[i] & (PTE_V | PTE_SWAP))
         panic("mapsuperpage: remap");
     }
     kfree(l0); // this is an empty table page
@@ -245,13 +262,21 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     panic("uvmunmap: not aligned");
 
   for (a = va; a < va + npages * PGSIZE; a += PGSIZE) {
-    if ((pte = walk(pagetable, a, 0)) == 0 || (*pte & PTE_V) == 0)
+    if ((pte = walk(pagetable, a, 0)) == 0)
       continue;
+    uint64 pa = swap_pin_pte(pte);
+    if (pa == 0) {
+      if (*pte & PTE_SWAP) {
+        if (do_free)
+          slot_free(*pte >> 10);
+        *pte = 0;
+      }
+      continue;
+    }
 
     if (*pte & PTE_SUPER) {
       if ((a % SUPERPGSIZE) == 0 && a + SUPERPGSIZE <= va + npages * PGSIZE) { // if full superpage unmap
         if (do_free) {
-          uint64 pa = PTE2PA(*pte);
           superfree((void *)pa);
         }
         *pte = 0;
@@ -262,7 +287,6 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       int j;
       char *mem;
 
-      uint64 old_pa = PTE2PA(*pte);
       int flags = PTE_FLAGS(*pte) & ~PTE_SUPER;
       int keep = (a % SUPERPGSIZE) / PGSIZE;
       pagetable_t new_table = (pagetable_t)kalloc();
@@ -274,13 +298,16 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
         mem = kalloc();
         if (mem == 0)
           goto bad_superpage;
-        memmove(mem, (char *)(old_pa + j * PGSIZE), PGSIZE);
+        memmove(mem, (char *)(pa + j * PGSIZE), PGSIZE);
         new_table[j] = PA2PTE(mem) | flags;
       }
       *pte = PA2PTE(new_table) | PTE_V;
+      uint64 super_va = SUPERPGROUNDDOWN(a);
+      for (j = 0; j < keep; j++)
+        swap_register_addr(PTE2PA(new_table[j]), pagetable, super_va + (uint64)j * PGSIZE, SWAPPABLE);
 
       if (do_free)
-        superfree((void *)old_pa);
+        superfree((void *)pa);
 
       a = SUPERPGROUNDDOWN(a) + SUPERPGSIZE - PGSIZE;
       continue;
@@ -294,11 +321,12 @@ bad_superpage:
       return -1;
     }
 
+    *pte = 0;
+    swap_unpin_pa(pa);
     if (do_free) {
-      uint64 pa = PTE2PA(*pte);
+      swap_unregister_addr(pa);
       kfree((void *)pa);
     }
-    *pte = 0;
   }
 
   return 0;
@@ -340,6 +368,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
+    swap_register_addr((uint64)mem, pagetable, a, SWAPPABLE);
   }
   return newsz;
 }
@@ -410,11 +439,26 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   for (i = 0; i < sz; i += PGSIZE) {
     if ((pte = walk(old, i, 0)) == 0)
       continue; // page table entry hasn't been allocated
-    if ((*pte & PTE_V) == 0)
-      continue; // physical page hasn't been allocated
+    pa = swap_pin_pte(pte);
+    if (pa == 0) {
+      if (!(*pte & PTE_SWAP))
+        continue; // emty page
+      int slot = *pte >> 10;
+      flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U);
+      if ((mem = kalloc()) == 0)
+        goto err;
+      virtio_disk_rw_page((uint64)mem, slot, 0);
+      if (flags & PTE_X)
+        icache_fence();
+      if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
+        kfree(mem);
+        goto err;
+      }
+      swap_register_addr((uint64)mem, new, i, SWAPPABLE);
+      continue;
+    }
     if (i % SUPERPGSIZE == 0 && (*pte & PTE_SUPER) && (mem = superalloc()) != 0) {
       // so it is superpage and we can superalloc
-      pa = PTE2PA(*pte);
       flags = PTE_FLAGS(*pte) & ~PTE_SUPER;
       memmove(mem, (char *)pa, SUPERPGSIZE);
       if (mapsuperpage(new, i, (uint64)mem, flags) != 0) {
@@ -427,19 +471,21 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     }
     if (*pte & PTE_SUPER) {
       // so it is superpage in origin but couldnt superalloc so fallback needed
-      pa = PTE2PA(*pte) | (PGROUNDDOWN(i) & (SUPERPGSIZE - 1));
-    } else {
-      pa = PTE2PA(*pte);
+      pa |= (PGROUNDDOWN(i) & (SUPERPGSIZE - 1));
     }
 
     flags = PTE_FLAGS(*pte) & ~PTE_SUPER;
-    if ((mem = kalloc()) == 0)
+    if ((mem = kalloc()) == 0) {
+      swap_unpin_pa(pa);
       goto err;
+    }
     memmove(mem, (char *)pa, PGSIZE);
+    swap_unpin_pa(pa);
     if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
       kfree(mem);
       goto err;
     }
+    swap_register_addr((uint64)mem, new, i, SWAPPABLE);
   }
   return 0;
 
@@ -468,28 +514,24 @@ int
 copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
 {
   uint64 n, va0, pa0;
-  pte_t *pte;
 
   while (len > 0) {
     va0 = PGROUNDDOWN(dstva);
     if (va0 >= MAXVA)
       return -1;
 
-    pa0 = walkaddr(pagetable, va0);
+    pa0 = walkaddr_pin(pagetable, va0, PTE_W);
     if (pa0 == 0) {
-      if ((pa0 = vmfault(pagetable, psz, va0, 0)) == 0) {
+      if ((pa0 = vmfault(pagetable, psz, va0, 0, 1)) == 0) {
         return -1;
       }
     }
-
-    pte = walk(pagetable, va0, 0);
-    if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_W) == 0)
-      return -1;
 
     n = PGSIZE - (dstva - va0);
     if (n > len)
       n = len;
     memmove((void *)(pa0 + (dstva - va0)), src, n);
+    swap_unpin_pa(pa0);
 
     len -= n;
     src += n;
@@ -508,9 +550,9 @@ copyin(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva, uint64 len)
 
   while (len > 0) {
     va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
+    pa0 = walkaddr_pin(pagetable, va0, PTE_R);
     if (pa0 == 0) {
-      if ((pa0 = vmfault(pagetable, psz, va0, 1)) == 0) {
+      if ((pa0 = vmfault(pagetable, psz, va0, 1, 1)) == 0) {
         return -1;
       }
     }
@@ -518,6 +560,7 @@ copyin(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva, uint64 len)
     if (n > len)
       n = len;
     memmove(dst, (void *)(pa0 + (srcva - va0)), n);
+    swap_unpin_pa(pa0);
 
     len -= n;
     dst += n;
@@ -539,9 +582,9 @@ copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva,
 
   while (got_null == 0 && max > 0) {
     va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
+    pa0 = walkaddr_pin(pagetable, va0, PTE_R);
     if (pa0 == 0) {
-      if ((pa0 = vmfault(pagetable, psz, va0, 1)) == 0) {
+      if ((pa0 = vmfault(pagetable, psz, va0, 1, 1)) == 0) {
         return -1;
       }
     }
@@ -563,6 +606,7 @@ copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva,
       p++;
       dst++;
     }
+    swap_unpin_pa(pa0);
 
     srcva = va0 + PGSIZE;
   }
@@ -578,15 +622,23 @@ copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva,
 // returns 0 if va is invalid or already mapped, or if
 // out of physical memory, and physical address if successful.
 uint64
-vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
+vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read, int pin)
 {
   uint64 mem;
 
   if (va >= psz)
     return 0;
   va = PGROUNDDOWN(va);
-  if (ismapped(pagetable, va)) {
-    return 0;
+  pte_t *pte = walk(pagetable, va, 0);
+  if (pte != 0) {
+    if (*pte & PTE_V)
+      return 0;
+    if (*pte & PTE_SWAP) {
+  	  int perm = PTE_U | (read ? PTE_R : PTE_W);
+      if ((*pte & perm) != perm)
+        return 0;
+      return swap_in(pagetable, va, pte, pin);
+	  }
   }
   mem = (uint64)kalloc();
   if (mem == 0)
@@ -596,14 +648,8 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
     kfree((void *)mem);
     return 0;
   }
+  swap_register_addr(mem, pagetable, va, SWAPPABLE | (pin ? PINNED : 0));
   return mem;
-}
-
-int
-ismapped(pagetable_t pagetable, uint64 va)
-{
-  pte_t *pte = walk(pagetable, va, 0);
-  return (pte != 0 && (*pte & PTE_V));
 }
 
 
