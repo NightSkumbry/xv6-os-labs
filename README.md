@@ -9,7 +9,7 @@
 | № | Лабораторная работа | Уровень | Отчёт | Дата сдачи | Оценка |
 | :-: | :--- | :-: | :--- | :-: | :-: |
 | 1 | [Shebang](doc/lab/shebang.md) | M\* | [PDF](report/shebang/main.pdf) · [Typst](report/shebang/typst) | 17.11.2026 | A |
-| 2 | [Hugepages](doc/lab/hugepage.md) | L | [PDF](report/hugepage/main.pdf) · [Typst](report/hugepage/typst) | — | — |
+| 2 | [Hugepages](doc/lab/hugepage.md) | L | [PDF](report/hugepage/main.pdf) · [Typst](report/hugepage/typst) | 01.12.2026 | A |
 | 3 | — | — | — | — | — |
 
 \* *Уровень `M` актуален на момент сдачи (`17.11.2026`), позднее сложность задания была снижена до `S`.*
