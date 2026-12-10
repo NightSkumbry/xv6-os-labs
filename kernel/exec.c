@@ -260,15 +260,18 @@ loadseg(pagetable_t pagetable, uint64 va, struct inode *ip, uint offset,
   uint64 pa;
 
   for (i = 0; i < sz; i += PGSIZE) {
-    pa = walkaddr(pagetable, va + i);
+    pa = walkaddr_pin(pagetable, va + i, 0);
     if (pa == 0)
       panic("loadseg: address should exist");
     if (sz - i < PGSIZE)
       n = sz - i;
     else
       n = PGSIZE;
-    if (readi(ip, 0, (uint64)pa, offset + i, n) != n)
+    if (readi(ip, 0, (uint64)pa, offset + i, n) != n) {
+      swap_unpin_pa(pa);
       return -1;
+    }
+    swap_unpin_pa(pa);
   }
 
   return 0;

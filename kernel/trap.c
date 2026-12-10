@@ -68,10 +68,27 @@ usertrap(void)
     syscall();
   } else if ((which_dev = devintr()) != 0) {
     // ok
-  } else if ((r_scause() == 15 || r_scause() == 13) &&
-             vmfault(p->pagetable, p->sz, r_stval(),
-                     (r_scause() == 13) ? 1 : 0) != 0) {
-    // page fault on lazily-allocated page
+  } else if ((r_scause() == 15 || r_scause() == 13 || r_scause() == 12)) {
+    uint64 cause = r_scause();
+    uint64 va = r_stval();
+    pte_t *pte = (va < p->sz) ? walk(p->pagetable, PGROUNDDOWN(va), 0) : 0;
+    if (pte && (*pte & PTE_V) == 0 && (*pte & PTE_SWAP) != 0 && (*pte & PTE_U) != 0 &&
+        ((cause == 12 && (*pte & PTE_X)) ||
+         (cause == 13 && (*pte & PTE_R)) ||
+         (cause == 15 && (*pte & PTE_W)))) {
+      if (swap_in(p->pagetable, PGROUNDDOWN(va), pte, 0) == 0) {
+        printk("usertrap(): swap_in failed (scause 0x%lx) pid=%d\n", cause, p->pid);
+        printk("            sepc=0x%lx stval=0x%lx\n", r_sepc(), va);
+        setkilled(p);
+      }
+      } else if ((cause == 13 || cause == 15) &&
+          vmfault(p->pagetable, p->sz, va, (cause == 13) ? 1 : 0, 0) != 0) {
+        // lazy allocation
+      } else {
+        printk("usertrap(): unexpected scause 0x%lx pid=%d\n", cause, p->pid);
+        printk("            sepc=0x%lx stval=0x%lx\n", r_sepc(), va);
+        setkilled(p);
+      }
   } else {
     printk("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printk("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

@@ -68,7 +68,7 @@ slot_alloc()
   return -1;
 }
 
-static void
+void
 slot_free(int slot)
 {
   if (slot < 0 || slot >= SWAP_SLOTS)
@@ -86,31 +86,29 @@ slot_free(int slot)
 }
 
 void
-swap_register(uint64 pa, pagetable_t pt, uint64 va, int swappable)
+swap_register_addr(uint64 pa, pagetable_t pt, uint64 va, int perm)
 {
   if (pa < KERNBASE || pa >= PGSTOP)
-    panic("swap_register: range");
+    panic("swap_register_addr: range");
   if ((va % PGSIZE) != 0)
-    panic("swap_register: not aligned");
+    panic("swap_register_addr: not aligned");
 
   uint64 pai = PA2IDX(pa);
   acquire(&coremap.lock);
 
   if (coremap.pages[pai].pagetable != 0) {
     release(&coremap.lock);
-    panic("swap_register: reregister");
+    panic("swap_register_addr: reregister");
   }
 
   coremap.pages[pai].pagetable = pt;
-  if (swappable)
-    va |= SWAPPABLE;
-  coremap.pages[pai].va = va;
+  coremap.pages[pai].va = va | (perm & (SWAPPABLE | PINNED));
 
   release(&coremap.lock);
 }
 
 void
-swap_unregister(uint64 pa)
+swap_unregister_addr(uint64 pa)
 {
   if (pa < KERNBASE || pa >= PGSTOP)
     return;
@@ -130,31 +128,36 @@ swap_unregister(uint64 pa)
   release(&coremap.lock);
 }
 
-void
-swap_pin(uint64 pa)
+// return pa of pte entry or 0 if empty or swapped
+uint64
+swap_pin_pte(pte_t *pte)
 {
-  if (pa < KERNBASE || pa >= PGSTOP)
-    return;
-
-  uint64 pai = PA2IDX(pa);
-  acquire(&coremap.lock);
-
-  if (coremap.pages[pai].pagetable == 0) {
+  for (;;) {
+    acquire(&coremap.lock);
+    pte_t entry = *pte;
+    if ((entry & PTE_V) == 0) {
+      release(&coremap.lock);
+      return 0;
+    }
+    uint64 pa = PTE2PA(entry);
+    if ((entry & PTE_SUPER) == 0 && pa >= KERNBASE && pa < PGSTOP &&
+        coremap.pages[PA2IDX(pa)].pagetable != 0) {
+      struct phys_page_info *page = &coremap.pages[PA2IDX(pa)];
+      if (page->va & PINNED) {
+        sleep_prepare(page);
+        release(&coremap.lock);
+        sleep();
+        continue;
+      }
+      page->va |= PINNED;
+    }
     release(&coremap.lock);
-    return;
+    return pa;
   }
-
-  if (coremap.pages[pai].va & PINNED) {
-    release(&coremap.lock);
-    panic("swap_pin: pinned");
-  }
-
-  coremap.pages[pai].va |= PINNED;
-  release(&coremap.lock);
 }
 
 void
-swap_unpin(uint64 pa)
+swap_unpin_pa(uint64 pa)
 {
   if (pa < KERNBASE || pa >= PGSTOP)
     return;
@@ -169,7 +172,7 @@ swap_unpin(uint64 pa)
 
   if ((coremap.pages[pai].va & PINNED) == 0) {
     release(&coremap.lock);
-    panic("swap_unpin: unpinned");
+    panic("swap_unpin_pa: unpinned");
   }
 
   coremap.pages[pai].va &= ~PINNED;
@@ -243,17 +246,17 @@ found:
   return (void *)pa;
 }
 
-int
-swap_in(pagetable_t pagetable, uint64 va, pte_t *pte) {
+uint64
+swap_in(pagetable_t pagetable, uint64 va, pte_t *pte, int pin) {
   if (pte == 0 || (*pte & PTE_V) || !(*pte & PTE_SWAP)) {
-    return -1;
+    return 0;
   }
   va = PGROUNDDOWN(va);
   uint64 slot = *pte >> 10;
   uint64 flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U);
   char *mem;
   if ((mem = kalloc()) == 0)
-    return -1;
+    return 0;
 
   virtio_disk_rw_page((uint64)mem, slot, 0);
 
@@ -261,9 +264,9 @@ swap_in(pagetable_t pagetable, uint64 va, pte_t *pte) {
     icache_fence();
   *pte = PA2PTE(mem) | flags | PTE_V | PTE_A; sfence_vma();
   slot_free(slot);
-  swap_register((uint64)mem, pagetable, va, 1);
+  swap_register_addr((uint64)mem, pagetable, va, SWAPPABLE | (pin ? PINNED : 0));
 
-  return 0;
+  return (uint64)mem;
 }
 
 uint64
