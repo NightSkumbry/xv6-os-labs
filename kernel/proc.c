@@ -16,7 +16,9 @@ int nextpid = 1;
 struct spinlock pid_lock;
 
 extern void forkret(void);
-static void freeproc(struct proc *p);
+static void freeproc_detach(struct proc *p, struct trapframe **tf,
+                            pagetable_t *pt, uint64 *sz);
+static void freeproc_resources(struct trapframe *tf, pagetable_t pt, uint64 sz);
 
 extern char trampoline[]; // trampoline.S
 
@@ -103,13 +105,16 @@ allocpid()
 }
 
 // Look in the process table for an UNUSED proc.
-// If found, initialize state required to run in the kernel,
-// and return with p->lock held.
-// If there are no free procs, or a memory allocation fails, return 0.
+// If found, reserve the slot under p->lock (state = USED), release p->lock
+// so subsequent memory allocation may sleep, and finish setup.
+// Returns p without p->lock held, or 0 on failure.
 static struct proc *
 allocproc(void)
 {
   struct proc *p;
+  struct trapframe *tf;
+  pagetable_t pt;
+  uint64 sz;
 
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
@@ -124,19 +129,27 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->trapframe = 0;
+  p->pagetable = 0;
+  p->sz = 0;
+  release(&p->lock);
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
-    freeproc(p);
+    acquire(&p->lock);
+    freeproc_detach(p, &tf, &pt, &sz);
     release(&p->lock);
+    freeproc_resources(tf, pt, sz);
     return 0;
   }
 
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if (p->pagetable == 0) {
-    freeproc(p);
+    acquire(&p->lock);
+    freeproc_detach(p, &tf, &pt, &sz);
     release(&p->lock);
+    freeproc_resources(tf, pt, sz);
     return 0;
   }
 
@@ -149,17 +162,16 @@ found:
   return p;
 }
 
-// free a proc structure and the data hanging from it,
-// including user pages.
-// p->lock must be held.
+// Detach a proc's memory resources and reset the slot to UNUSED while
+// p->lock is held, so freeing memory can run afterwards without locks.
 static void
-freeproc(struct proc *p)
+freeproc_detach(struct proc *p, struct trapframe **tf, pagetable_t *pt,
+                uint64 *sz)
 {
-  if (p->trapframe)
-    kfree((void *)p->trapframe);
+  *tf = p->trapframe;
+  *pt = p->pagetable;
+  *sz = p->sz;
   p->trapframe = 0;
-  if (p->pagetable)
-    proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
@@ -168,6 +180,16 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+}
+
+// Free detached process memory resources without holding any spinlocks.
+static void
+freeproc_resources(struct trapframe *tf, pagetable_t pt, uint64 sz)
+{
+  if (tf)
+    kfree((void *)tf);
+  if (pt)
+    proc_freepagetable(pt, sz);
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -225,8 +247,8 @@ userinit(void)
 
   p->cwd = namei("/");
 
+  acquire(&p->lock);
   p->state = RUNNABLE;
-
   release(&p->lock);
 }
 
@@ -271,8 +293,13 @@ kfork(void)
 
   // Copy user memory from parent to child.
   if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
-    freeproc(np);
+    struct trapframe *tf;
+    pagetable_t pt;
+    uint64 sz;
+    acquire(&np->lock);
+    freeproc_detach(np, &tf, &pt, &sz);
     release(&np->lock);
+    freeproc_resources(tf, pt, sz);
     return -1;
   }
   np->sz = p->sz;
@@ -292,8 +319,6 @@ kfork(void)
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
-
-  release(&np->lock);
 
   acquire(&wait_lock);
   np->parent = p;
@@ -389,17 +414,29 @@ kwait(uint64 addr)
         if (pp->state == ZOMBIE) {
           // Found one.
           pid = pp->pid;
-          if (addr != 0 &&
-              copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
-                      sizeof(pp->xstate)) < 0) {
+          int xstate = pp->xstate;
+          if (addr != 0) {
             release(&pp->lock);
             release(&wait_lock);
-            return -1;
+            if (copyout(p->pagetable, p->sz, addr, (char *)&xstate,
+                        sizeof(xstate)) < 0) {
+              return -1;
+            }
+            acquire(&wait_lock);
+            acquire(&pp->lock);
+            if (pp->parent != p || pp->state != ZOMBIE) {
+              release(&pp->lock);
+              break;
+            }
           }
           pp->parent = 0;
-          freeproc(pp);
+          struct trapframe *tf;
+          pagetable_t pt;
+          uint64 sz;
+          freeproc_detach(pp, &tf, &pt, &sz);
           release(&pp->lock);
           release(&wait_lock);
+          freeproc_resources(tf, pt, sz);
           return pid;
         }
         release(&pp->lock);
