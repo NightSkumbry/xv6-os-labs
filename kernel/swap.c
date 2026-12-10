@@ -36,7 +36,7 @@ swapinit(void)
 // search for free slot in bitmap
 // return slot number
 // return -1 if can't
-static int
+int
 slot_alloc()
 {
   acquire(&slotmap.lock);

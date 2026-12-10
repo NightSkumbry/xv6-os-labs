@@ -45,3 +45,5 @@ entry("uptime");
 entry("sync");
 entry("set_shebang_depth");
 entry("pgpte");
+entry("swap_balloon");
+entry("swap_stats");

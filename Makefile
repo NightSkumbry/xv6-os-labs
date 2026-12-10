@@ -172,8 +172,7 @@ UPROGS=\
 	$U/_shebangdepth\
 	$U/_hugepagetest\
 
-# Разкомментировать после создания user/swaptest.c:
-# UPROGS += $U/_swaptest
+UPROGS += $U/_swaptest
 
 fs.img: mkfs/mkfs README runtests $(UPROGS)
 	mkfs/mkfs fs.img README runtests $(UPROGS)

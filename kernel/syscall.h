@@ -23,3 +23,5 @@
 #define SYS_sync   22
 #define SYS_set_shebang_depth 23
 #define SYS_pgpte 24
+#define SYS_swap_balloon 25
+#define SYS_swap_stats 26

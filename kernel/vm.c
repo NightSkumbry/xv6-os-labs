@@ -327,7 +327,6 @@ bad_superpage:
       swap_unregister_addr(pa);
       kfree((void *)pa);
     }
-    *pte = 0;
   }
 
   return 0;
@@ -446,11 +445,15 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
         continue; // emty page
       int slot = *pte >> 10;
       flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U);
-      mem = kalloc();
+      if ((mem = kalloc()) == 0)
+        goto err;
       virtio_disk_rw_page((uint64)mem, slot, 0);
       if (flags & PTE_X)
         icache_fence();
-      mappages(new, i, PGSIZE, (uint64)mem, flags);
+      if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
+        kfree(mem);
+        goto err;
+      }
       swap_register_addr((uint64)mem, new, i, SWAPPABLE);
       continue;
     }
@@ -637,9 +640,6 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read, int pin)
       return swap_in(pagetable, va, pte, pin);
 	  }
   }
-  if (ismapped(pagetable, va)) {
-    return 0;
-  }
   mem = (uint64)kalloc();
   if (mem == 0)
     return 0;
@@ -650,13 +650,6 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read, int pin)
   }
   swap_register_addr(mem, pagetable, va, SWAPPABLE | (pin ? PINNED : 0));
   return mem;
-}
-
-int
-ismapped(pagetable_t pagetable, uint64 va)
-{
-  pte_t *pte = walk(pagetable, va, 0);
-  return (pte != 0 && ((*pte & PTE_V) || (*pte & PTE_SWAP)));
 }
 
 

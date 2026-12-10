@@ -172,7 +172,6 @@ uint64          walkaddr_pin(pagetable_t, uint64, int);
 int             copyout(pagetable_t, uint64, uint64, char *, uint64);
 int             copyin(pagetable_t, uint64, char *, uint64, uint64);
 int             copyinstr(pagetable_t, uint64, char *, uint64, uint64);
-int             ismapped(pagetable_t, uint64);
 uint64          vmfault(pagetable_t, uint64, uint64, int, int);
 
 // plic.c
@@ -189,6 +188,7 @@ void            virtio_disk_intr(int);
 
 // swap.c
 void            swapinit(void);
+int             slot_alloc(void);
 void            slot_free(int);
 void            swap_register_addr(uint64, pagetable_t, uint64, int);
 void            swap_unregister_addr(uint64);
@@ -196,6 +196,7 @@ uint64          swap_pin_pte(pte_t *);
 void            swap_unpin_pa(uint64);
 void*           swap_out(void);
 uint64          swap_in(pagetable_t, uint64, pte_t *, int);
+uint64          free_swap_pages(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
