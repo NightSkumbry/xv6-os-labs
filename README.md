@@ -11,7 +11,7 @@
 | 1 | [Shebang](doc/lab/shebang.md) | M\* | [PDF](report/shebang/main.pdf) · [Typst](report/shebang/typst) | [`e663386`](https://github.com/NightSkumbry/xv6-os-labs/commit/e6633863a031fae60a018f2950fe01e5d5fa13cf) | 17.11.2026 | A |
 | 2 | [Hugepages](doc/lab/hugepage.md) | L | [PDF](report/hugepage/main.pdf) · [Typst](report/hugepage/typst) | [`b9ed3a4`](https://github.com/NightSkumbry/xv6-os-labs/commit/b9ed3a4824fdee6dafbc65890f21723bc47293ac) | 01.12.2026 | A |
 | 3 | [Swap](doc/lab/swap.md) | XL\*\* | [PDF](report/swap/main.pdf) · [Typst](report/swap/typst) | [`ecff2c1`](https://github.com/NightSkumbry/xv6-os-labs/commit/ecff2c11ad99a406d0e930d56d0aa887ce3731f2) | — | — |
-| Доп | [Proc FS](doc/lab/procfs.md) | +1\*\* | [PDF](report/procfs/main.pdf) · [Typst](report/procfs/typst) | — | — | — |
+| Доп | [Proc FS](doc/lab/procfs.md) | +1\*\* | [PDF](report/procfs/main.pdf) · [Typst](report/procfs/typst) | [`49b256d`](https://github.com/NightSkumbry/xv6-os-labs/commit/49b256df5a89250b42f53edd265ed3cb1e18e017) | — | — |
 
 \* *Уровень `M` актуален на момент сдачи (`17.11.2026`), позднее сложность задания была снижена до `S`.*  
 \*\* *Уровень `XL` актуален после сдачи допа. Без допа уровень был `L`.*
