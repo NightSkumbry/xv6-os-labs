@@ -128,6 +128,8 @@ sys_link(void)
 
   if (argstr(0, old, MAXPATH) < 0 || argstr(1, new, MAXPATH) < 0)
     return -1;
+  if (procfs_is_path(old) || procfs_is_path(new))
+    return -1;
 
   begin_op();
   if ((ip = namei(old)) == 0) {
@@ -207,6 +209,8 @@ sys_unlink(void)
   uint off;
 
   if (argstr(0, path, MAXPATH) < 0)
+    return -1;
+  if (procfs_is_path(path))
     return -1;
 
   begin_op();
@@ -338,6 +342,20 @@ sys_open(void)
   if ((n = argstr(0, path, MAXPATH)) < 0)
     return -1;
 
+  if (procfs_is_path(path)) {
+    if ((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0) {
+      if (f)
+        fileclose(f);
+      return -1;
+    }
+    if (procfs_open(path, omode, f) < 0) {
+      myproc()->ofile[fd] = 0;
+      fileclose(f);
+      return -1;
+    }
+    return fd;
+  }
+
   begin_op();
 
   if (omode & O_CREATE) {
@@ -400,8 +418,11 @@ sys_mkdir(void)
   char path[MAXPATH];
   struct inode *ip;
 
+  if (argstr(0, path, MAXPATH) < 0 || procfs_is_path(path))
+    return -1;
+
   begin_op();
-  if (argstr(0, path, MAXPATH) < 0 || (ip = create(path, T_DIR, 0, 0)) == 0) {
+  if ((ip = create(path, T_DIR, 0, 0)) == 0) {
     end_op();
     return -1;
   }
@@ -417,11 +438,13 @@ sys_mknod(void)
   char path[MAXPATH];
   int major, minor;
 
-  begin_op();
   argint(1, &major);
   argint(2, &minor);
-  if ((argstr(0, path, MAXPATH)) < 0 ||
-      (ip = create(path, T_DEVICE, major, minor)) == 0) {
+  if (argstr(0, path, MAXPATH) < 0 || procfs_is_path(path))
+    return -1;
+
+  begin_op();
+  if ((ip = create(path, T_DEVICE, major, minor)) == 0) {
     end_op();
     return -1;
   }
@@ -437,8 +460,11 @@ sys_chdir(void)
   struct inode *ip;
   struct proc *p = myproc();
 
+  if (argstr(0, path, MAXPATH) < 0 || procfs_is_path(path))
+    return -1;
+
   begin_op();
-  if (argstr(0, path, MAXPATH) < 0 || (ip = namei(path)) == 0) {
+  if ((ip = namei(path)) == 0) {
     end_op();
     return -1;
   }

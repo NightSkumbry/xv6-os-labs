@@ -11,6 +11,9 @@ static struct {
   struct spinlock lock;
   struct phys_page_info pages[PHYSPAGES];
   uint clock_hand;
+  uint64 swap_out_total;
+  uint64 swap_in_total;
+  uint64 clock_passes;
 } coremap;
 
 static struct {
@@ -26,6 +29,9 @@ swapinit(void)
   initlock(&coremap.lock, "coremap");
   memset(coremap.pages, 0, sizeof(coremap.pages));
   coremap.clock_hand = 0;
+  coremap.swap_out_total = 0;
+  coremap.swap_in_total = 0;
+  coremap.clock_passes = 0;
 
   // slotmap init
   initlock(&slotmap.lock, "slotmap");
@@ -197,6 +203,7 @@ swap_out(void)
   // pass 1: any swappable page with PTE_A == 0 (clear stale PTE_A on PTE_X too)
   // pass 2: fallback, first available swappable page
   for (pass = 0; pass < 3; pass++) {
+    coremap.clock_passes++;
     for (step = 0; step < PHYSPAGES; step++) {
       idx = (coremap.clock_hand + step) % PHYSPAGES;
       page = &coremap.pages[idx];
@@ -228,6 +235,7 @@ found:
   }
 
   coremap.clock_hand = (idx + 1) % PHYSPAGES;
+  coremap.swap_out_total++;
   page->va |= PINNED;
   pa = PTE2PA(*pte);
   flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U);
@@ -266,7 +274,40 @@ swap_in(pagetable_t pagetable, uint64 va, pte_t *pte, int pin) {
   slot_free(slot);
   swap_register_addr((uint64)mem, pagetable, va, SWAPPABLE | (pin ? PINNED : 0));
 
+  acquire(&coremap.lock);
+  coremap.swap_in_total++;
+  release(&coremap.lock);
+
   return (uint64)mem;
+}
+
+void
+swap_get_stats(struct swap_stats *st)
+{
+  st->swap_total = SWAP_SLOTS;
+  st->swap_free = free_swap_pages();
+  st->swap_used = st->swap_total - st->swap_free;
+  st->coremap_pages = PHYSPAGES;
+
+  uint64 swappable = 0;
+  uint64 pinned = 0;
+
+  acquire(&coremap.lock);
+  for (uint i = 0; i < PHYSPAGES; i++) {
+    if (coremap.pages[i].pagetable != 0) {
+      if (coremap.pages[i].va & SWAPPABLE)
+        swappable++;
+      if (coremap.pages[i].va & PINNED)
+        pinned++;
+    }
+  }
+  st->swappable = swappable;
+  st->pinned = pinned;
+  st->clock_hand = coremap.clock_hand;
+  st->swap_out_total = coremap.swap_out_total;
+  st->swap_in_total = coremap.swap_in_total;
+  st->clock_passes = coremap.clock_passes;
+  release(&coremap.lock);
 }
 
 uint64

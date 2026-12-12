@@ -97,6 +97,12 @@ filestat(struct file *f, uint64 addr)
     if (copyout(p->pagetable, p->sz, addr, (char *)&st, sizeof(st)) < 0)
       return -1;
     return 0;
+  } else if (f->type == FD_PROC) {
+    if (procfs_stat(f, &st) < 0)
+      return -1;
+    if (copyout(p->pagetable, p->sz, addr, (char *)&st, sizeof(st)) < 0)
+      return -1;
+    return 0;
   }
   return -1;
 }
@@ -117,11 +123,27 @@ fileread(struct file *f, uint64 addr, int n)
     if (f->major < 0 || f->major >= NDEV || !devsw[f->major].read)
       return -1;
     r = devsw[f->major].read(1, addr, n);
+  } else if (f->type == FD_PROC) {
+    r = procfs_read(f, addr, n);
   } else if (f->type == FD_INODE) {
     ilock(f->ip);
+    int is_root = (f->ip->dev == ROOTDEV && f->ip->inum == ROOTINO);
+    uint root_sz = f->ip->size;
     if ((r = readi(f->ip, 1, addr, f->off, n)) > 0)
       f->off += r;
     iunlock(f->ip);
+    if (r == 0 && is_root && f->off == root_sz && n >= (int)sizeof(struct dirent)) {
+      struct dirent de;
+      memset(&de, 0, sizeof(de));
+      de.inum = PROC_INO_BASE;
+      strncpy(de.name, "proc", DIRSIZ);
+      if (either_copyout(1, addr, &de, sizeof(de)) == 0) {
+        f->off += sizeof(de);
+        r = sizeof(de);
+      } else {
+        r = -1;
+      }
+    }
   } else {
     panic("fileread");
   }
@@ -141,6 +163,8 @@ filewrite(struct file *f, uint64 addr, int n)
 
   if (f->type == FD_PIPE) {
     ret = pipewrite(f->pipe, addr, n);
+  } else if (f->type == FD_PROC) {
+    ret = procfs_write(f, addr, n);
   } else if (f->type == FD_DEVICE) {
     if (f->major < 0 || f->major >= NDEV || !devsw[f->major].write)
       return -1;

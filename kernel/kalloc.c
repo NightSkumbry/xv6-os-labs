@@ -16,6 +16,8 @@ void freesuperrange(void *pa_start, void *pa_end);
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
 
+int swap_enable = 1;
+
 struct run {
   struct run *next;
 };
@@ -25,6 +27,7 @@ struct {
   struct run *freelist;
   struct run *superfreelist;
   uint64 free_ram_pages;
+  uint64 free_super_pages;
 } kmem;
 
 void
@@ -32,6 +35,7 @@ kinit()
 {
   initlock(&kmem.lock, "kmem");
   kmem.free_ram_pages = 0;
+  kmem.free_super_pages = 0;
   freerange(end, (void *)PGSTOP);
   freesuperrange((void *)PGSTOP, (void *)PHYSTOP);
 }
@@ -98,6 +102,7 @@ superfree(void *pa)
   acquire(&kmem.lock);
   r->next = kmem.superfreelist;
   kmem.superfreelist = r;
+  kmem.free_super_pages++;
   release(&kmem.lock);
 }
 
@@ -117,7 +122,7 @@ kalloc(void)
   }
   release(&kmem.lock);
 
-  if (r == 0)
+  if (r == 0 && swap_enable)
     r = (struct run *)swap_out();
 
   if (r)
@@ -135,8 +140,10 @@ superalloc(void)
 
   acquire(&kmem.lock);
   r = kmem.superfreelist;
-  if (r)
+  if (r) {
     kmem.superfreelist = r->next;
+    kmem.free_super_pages--;
+  }
   release(&kmem.lock);
 
   if (r)
@@ -151,6 +158,17 @@ free_ram_pages(void)
 
   acquire(&kmem.lock);
   n = kmem.free_ram_pages;
+  release(&kmem.lock);
+  return n;
+}
+
+uint64
+free_super_pages(void)
+{
+  uint64 n;
+
+  acquire(&kmem.lock);
+  n = kmem.free_super_pages;
   release(&kmem.lock);
   return n;
 }

@@ -10,6 +10,10 @@ struct sleeplock;
 struct stat;
 struct superblock;
 struct list;
+struct swap_stats;
+struct proc_status_info;
+struct smap_region;
+struct smap_summary;
 
 // bio.c
 void            binit(void);
@@ -26,6 +30,8 @@ void            consputc(int);
 
 // exec.c
 int             kexec(char*, char**);
+int             get_shebang_depth(void);
+int             set_shebang_depth(int);
 
 // file.c
 struct file*    filealloc(void);
@@ -64,6 +70,8 @@ void            kinit(void);
 void*           superalloc(void);
 void            superfree(void *);
 uint64          free_ram_pages(void);
+uint64          free_super_pages(void);
+extern int      swap_enable;
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -107,6 +115,8 @@ void            yield(void);
 int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
 int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
+int             proc_get_status(int, struct proc_status_info *);
+int             proc_collect_smaps(int, struct smap_region *, int, struct smap_summary *);
 
 // swtch.S
 void            swtch(struct context*, struct context*);
@@ -156,6 +166,7 @@ void            uartwrite(char [], int);
 void            uartputc_sync(int);
 
 // vm.c
+extern int      huge_enable;
 void            kvminit(void);
 void            kvminithart(void);
 void            kvmmap(pagetable_t, uint64, uint64, uint64, int);
@@ -197,6 +208,14 @@ void            swap_unpin_pa(uint64);
 void*           swap_out(void);
 uint64          swap_in(pagetable_t, uint64, pte_t *, int);
 uint64          free_swap_pages(void);
+void            swap_get_stats(struct swap_stats *);
+
+// procfs.c
+int             procfs_is_path(const char *);
+int             procfs_open(const char *, int, struct file *);
+int             procfs_stat(struct file *, struct stat *);
+int             procfs_read(struct file *, uint64, int);
+int             procfs_write(struct file *, uint64, int);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))

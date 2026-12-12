@@ -13,6 +13,7 @@
  * the kernel's page table.
  */
 pagetable_t kernel_pagetable;
+int huge_enable = 1;
 
 extern char etext[]; // kernel.ld sets this to end of kernel code.
 
@@ -345,7 +346,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 
   oldsz = PGROUNDUP(oldsz);
   for (a = oldsz; a < newsz; a += PGSIZE) {
-    if (a % SUPERPGSIZE == 0 && a + SUPERPGSIZE <= newsz && (mem = superalloc()) != 0) {
+    if (huge_enable && a % SUPERPGSIZE == 0 && a + SUPERPGSIZE <= newsz && (mem = superalloc()) != 0) {
       memset(mem, 0, SUPERPGSIZE);
       if (mapsuperpage(pagetable, a, (uint64)mem,  PTE_R | PTE_U | xperm) != 0) {
         superfree(mem);
@@ -457,7 +458,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       swap_register_addr((uint64)mem, new, i, SWAPPABLE);
       continue;
     }
-    if (i % SUPERPGSIZE == 0 && (*pte & PTE_SUPER) && (mem = superalloc()) != 0) {
+    if (huge_enable && i % SUPERPGSIZE == 0 && (*pte & PTE_SUPER) && (mem = superalloc()) != 0) {
       // so it is superpage and we can superalloc
       flags = PTE_FLAGS(*pte) & ~PTE_SUPER;
       memmove(mem, (char *)pa, SUPERPGSIZE);

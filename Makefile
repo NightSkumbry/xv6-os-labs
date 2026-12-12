@@ -31,7 +31,8 @@ OBJS = \
   $K/virtio_disk.o \
   $K/buddy.o \
   $K/list.o \
-  $K/swap.o
+  $K/swap.o \
+  $K/procfs.o
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-
 # perhaps in /opt/riscv/bin
@@ -169,10 +170,10 @@ UPROGS=\
 	$U/_cowtest\
 	$U/_lazytests\
 	$U/_shebangtest\
-	$U/_shebangdepth\
 	$U/_hugepagetest\
 
 UPROGS += $U/_swaptest
+UPROGS += $U/_proctest
 
 fs.img: mkfs/mkfs README runtests $(UPROGS)
 	mkfs/mkfs fs.img README runtests $(UPROGS)

@@ -44,6 +44,8 @@ fsinit(int dev)
   readsb(dev, &sb);
   if (sb.magic != FSMAGIC)
     panic("invalid file system");
+  if (sb.ninodes >= PROC_INO_BASE)
+    panic("fsinit: ninodes overlaps procfs");
   initlog(dev, &sb);
   ireclaim(dev);
 }

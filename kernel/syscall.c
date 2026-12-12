@@ -103,7 +103,6 @@ extern uint64 sys_link(void);
 extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
 extern uint64 sys_sync(void);
-extern uint64 shbng_set_max_depth(void);
 extern uint64 sys_pgpte(void); // return 0 if no pte on that va and level.
 extern uint64 sys_swap_balloon(void);
 extern uint64 sys_swap_stats(void);
@@ -134,7 +133,6 @@ static uint64 (*syscalls[])(void) = {
   [SYS_mkdir]   = sys_mkdir,
   [SYS_close]   = sys_close,
   [SYS_sync]    = sys_sync,
-  [SYS_set_shebang_depth] = shbng_set_max_depth,
   [SYS_pgpte] = sys_pgpte,
   [SYS_swap_balloon] = sys_swap_balloon,
   [SYS_swap_stats] = sys_swap_stats,

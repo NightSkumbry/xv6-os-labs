@@ -10,4 +10,7 @@ hugepagetest
 echo === 3. Running swaptest ===
 swaptest
 
+echo === 4. Running proctest ===
+proctest
+
 echo === Test suite finished ===

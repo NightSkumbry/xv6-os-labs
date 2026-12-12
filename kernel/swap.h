@@ -15,3 +15,16 @@ struct phys_page_info {
 
 #define PA2IDX(pa)  (((uint64)(pa) - KERNBASE) / PGSIZE)
 #define IDX2PA(idx) (KERNBASE + (uint64)(idx) * PGSIZE)
+
+struct swap_stats {
+  uint64 swap_total;
+  uint64 swap_free;
+  uint64 swap_used;
+  uint64 coremap_pages;
+  uint64 swappable;
+  uint64 pinned;
+  uint64 clock_hand;
+  uint64 swap_out_total;
+  uint64 swap_in_total;
+  uint64 clock_passes;
+};

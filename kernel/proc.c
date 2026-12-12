@@ -3,6 +3,7 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+#include "procfs.h"
 #include "proc.h"
 #include "defs.h"
 
@@ -737,4 +738,111 @@ procdump(void)
     printk("%d %s %s", p->pid, state, p->name);
     printk("\n");
   }
+}
+
+int
+proc_get_status(int pid, struct proc_status_info *out)
+{
+  struct proc *p;
+
+  acquire(&wait_lock);
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state != UNUSED && p->pid == pid) {
+      safestrcpy(out->name, p->name, sizeof(out->name));
+      out->pid = p->pid;
+      out->ppid = p->parent ? p->parent->pid : 0;
+      out->state = p->state;
+      out->killed = p->killed;
+      out->sz = p->sz;
+      out->chan = (uint64)p->chan;
+      int fds = 0;
+      for (int i = 0; i < NOFILE; i++) {
+        if (p->ofile[i] != 0)
+          fds++;
+      }
+      out->open_fds = fds;
+      release(&p->lock);
+      release(&wait_lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  release(&wait_lock);
+  return -1;
+}
+
+int
+proc_collect_smaps(int pid, struct smap_region *regs, int max_regs,
+                   struct smap_summary *sum)
+{
+  struct proc *p;
+
+  memset(sum, 0, sizeof(*sum));
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state != UNUSED && p->pid == pid) {
+      pagetable_t pt = p->pagetable;
+      uint64 end = PGROUNDUP(p->sz);
+
+      if (pt == 0) {
+        release(&p->lock);
+        return -1;
+      }
+
+      sum->total_kb = end / 1024;
+      for (uint64 va = 0; va < end;) {
+        pte_t *pte = walk(pt, va, 0);
+        short is_super = 0;
+        short st = SMAP_LAZY;
+        short perms = 0;
+        uint64 step = PGSIZE;
+
+        if (pte == 0 || (*pte & (PTE_V | PTE_SWAP)) == 0) {
+          sum->lazy_kb += PGSIZE / 1024;
+        } else if ((*pte & PTE_V) && (*pte & PTE_SUPER)) {
+          is_super = 1;
+          st = SMAP_RAM;
+          perms = (short)(PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U));
+          step = SUPERPGSIZE - (va % SUPERPGSIZE);
+          if (va + step > end)
+            step = end - va;
+          sum->rss_kb += step / 1024;
+          sum->huge_kb += step / 1024;
+        } else if (*pte & PTE_V) {
+          perms = (short)(PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U));
+          st = (perms & PTE_U) ? SMAP_RAM : SMAP_GUARD;
+          sum->rss_kb += PGSIZE / 1024;
+        } else {
+          perms = (short)(PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U));
+          st = SMAP_SWAP;
+          sum->swap_kb += PGSIZE / 1024;
+        }
+
+        if (sum->count > 0 && regs[sum->count - 1].end == va &&
+            regs[sum->count - 1].is_super == is_super &&
+            regs[sum->count - 1].state == st &&
+            regs[sum->count - 1].perms == perms) {
+          regs[sum->count - 1].end = va + step;
+        } else if (sum->count < max_regs) {
+          regs[sum->count].start = va;
+          regs[sum->count].end = va + step;
+          regs[sum->count].is_super = is_super;
+          regs[sum->count].state = st;
+          regs[sum->count].perms = perms;
+          sum->count++;
+        } else {
+          sum->truncated = 1;
+        }
+
+        va += step;
+      }
+
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
 }
